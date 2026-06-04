@@ -1,0 +1,17 @@
+{
+  "short_name": "查理成績",
+  "name": "查理課堂成績輸入系統",
+  "description": "提供老師在課堂上快速加權輸入學生回答與討論成績的實用工具。",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/3407/3407024.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "./index.html",
+  "background_color": "#1e1b4b",
+  "theme_color": "#4f46e5",
+  "display": "standalone",
+  "orientation": "portrait"
