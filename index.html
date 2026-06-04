@@ -1,0 +1,1116 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>查理課堂成績輸入系統</title>
+  
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="查理成績">
+  <link class="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/3407/3407024.png">
+
+  <!-- 載入外掛：React, Tailwind CSS -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans min-h-screen">
+
+  <div id="root"></div>
+
+  <!-- 註冊 Service Worker -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js')
+          .then(reg => console.log('魔法註冊成功！', reg.scope))
+          .catch(err => console.log('魔法失敗：', err));
+      });
+    }
+  </script>
+
+  <!-- React 程式碼 -->
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    // 預設的教師登入資料（帳號：charlie，密碼：123456）
+    const TEACHER_ACCOUNT = {
+      username: 'charlie',
+      password: '123456'
+    };
+
+    const ROLE_WEIGHTS = { '國王': 4, '宰相': 1, '將軍': 2, '軍師': 3 };
+    const ROLE_BADGES = {
+      '國王': 'bg-amber-100 text-amber-800 border border-amber-300',
+      '宰相': 'bg-teal-100 text-teal-800 border border-teal-300',
+      '將軍': 'bg-rose-100 text-rose-800 border border-rose-300',
+      '軍師': 'bg-indigo-100 text-indigo-800 border border-indigo-300'
+    };
+    const ACTIVITY_STYLES = {
+      '討論': 'bg-blue-100 text-blue-800 border border-blue-300',
+      '回答': 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+    };
+
+    // 簡化 SVG 圖標元件，確保在無網路或 Sandboxed 狀態下都能完美渲染
+    const Icons = {
+      Lock: () => (
+        <svg className="w-8 h-8" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+      ),
+      Logo: () => (
+        <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+      ),
+      Logout: () => (
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"></path></svg>
+      ),
+      Info: () => (
+        <svg className="w-3.5 h-3.5 animate-pulse" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+      )
+    };
+
+    function App() {
+      // --- 登入功能狀態 ---
+      const [isLoggedIn, setIsLoggedIn] = useState(false);
+      const [loginUsername, setLoginUsername] = useState('');
+      const [loginPassword, setLoginPassword] = useState('');
+      const [loginError, setLoginError] = useState('');
+
+      // --- 系統狀態 ---
+      const [activeTab, setActiveTab] = useState('management');
+      const [semesters, setSemesters] = useState([]);
+      const [courses, setCourses] = useState([]);
+      const [students, setStudents] = useState([]);
+      const [grades, setGrades] = useState([]);
+      const [selectedSemesterId, setSelectedSemesterId] = useState('');
+      const [selectedCourseId, setSelectedCourseId] = useState('');
+      const [editingSemester, setEditingSemester] = useState(null);
+      const [editingCourse, setEditingCourse] = useState(null);
+      const [editingStudent, setEditingStudent] = useState(null);
+      const [isSemesterModalOpen, setIsSemesterModalOpen] = useState(false);
+      const [isCourseModalOpen, setIsCourseModalOpen] = useState(false);
+      const [isStudentModalOpen, setIsStudentModalOpen] = useState(false);
+      const [customAlert, setCustomAlert] = useState({ isOpen: false, title: '', message: '', type: 'info', onConfirm: null });
+      
+      // 報表單筆查看與編輯狀態
+      const [scoreDetail, setScoreDetail] = useState(null); // { gradeId, studentId, studentName, score, date, note, role, weight }
+      const [isEditingDetail, setIsEditingDetail] = useState(false);
+      const [editDetailScore, setEditDetailScore] = useState('');
+      const [editDetailNote, setEditDetailNote] = useState('回答');
+      const [editDetailDate, setEditDetailDate] = useState('');
+
+      const [newSemesterName, setNewSemesterName] = useState('');
+      const [newCourseName, setNewCourseName] = useState('');
+      const [newCourseSemesterId, setNewCourseSemesterId] = useState('');
+      const [manageSemesterId, setManageSemesterId] = useState('');
+      const [manageCourseId, setManageCourseId] = useState('');
+      const [studentForm, setStudentForm] = useState({ class: '', number: '', group: '', name: '', role: '宰相' });
+      const [inputSeatNumber, setInputSeatNumber] = useState('');
+      const [matchedStudent, setMatchedStudent] = useState(null);
+      const [inputScore, setInputScore] = useState('');
+      const [inputNote, setInputNote] = useState('回答');
+      const [inputDate, setInputDate] = useState(new Date().toISOString().split('T')[0]);
+      const [gradeInputHistory, setGradeInputHistory] = useState([]);
+      const [inputFeedback, setInputFeedback] = useState(null);
+
+      // 檢查以前是否登入過
+      useEffect(() => {
+        const loginStatus = localStorage.getItem('charlie_is_logged_in');
+        if (loginStatus === 'true') {
+          setIsLoggedIn(true);
+        }
+      }, []);
+
+      // 處理登入動作
+      const handleLoginSubmit = (e) => {
+        e.preventDefault();
+        if (loginUsername === TEACHER_ACCOUNT.username && loginPassword === TEACHER_ACCOUNT.password) {
+          setIsLoggedIn(true);
+          setLoginError('');
+          localStorage.setItem('charlie_is_logged_in', 'true');
+        } else {
+          setLoginError('❌ 帳號或密碼錯誤，請重新輸入！');
+        }
+      };
+
+      // 處理登出動作
+      const handleLogout = () => {
+        setIsLoggedIn(false);
+        setLoginUsername('');
+        setLoginPassword('');
+        localStorage.removeItem('charlie_is_logged_in');
+      };
+
+      // 讀取原本的系統資料快取
+      useEffect(() => {
+        if (!isLoggedIn) return;
+        
+        const localSemesters = localStorage.getItem('charlie_semesters');
+        const localCourses = localStorage.getItem('charlie_courses');
+        const localStudents = localStorage.getItem('charlie_students');
+        const localGrades = localStorage.getItem('charlie_grades');
+
+        let initSemesters = [];
+        if (localSemesters) {
+          initSemesters = JSON.parse(localSemesters);
+          setSemesters(initSemesters);
+          if (initSemesters.length > 0) {
+            setSelectedSemesterId(initSemesters[0].id);
+            setManageSemesterId(initSemesters[0].id);
+          }
+        } else {
+          const defaultSemesters = [
+            { id: 'sem-1', name: '114學年度 第一學期' },
+            { id: 'sem-2', name: '114學年度 第二學期' }
+          ];
+          setSemesters(defaultSemesters);
+          initSemesters = defaultSemesters;
+          setSelectedSemesterId('sem-1');
+          setManageSemesterId('sem-1');
+        }
+
+        let initCourses = [];
+        if (localCourses) {
+          initCourses = JSON.parse(localCourses);
+          setCourses(initCourses);
+        } else {
+          const defaultCourses = [
+            { id: 'crs-1', semesterId: 'sem-1', name: '八年甲班 歷史課' },
+            { id: 'crs-2', semesterId: 'sem-1', name: '九年乙班 公民課' }
+          ];
+          setCourses(defaultCourses);
+          initCourses = defaultCourses;
+        }
+
+        if (initSemesters.length > 0) {
+          const firstCourse = initCourses.find(c => c.semesterId === initSemesters[0].id);
+          if (firstCourse) {
+            setSelectedCourseId(firstCourse.id);
+            setManageCourseId(firstCourse.id);
+          }
+        }
+
+        if (localStudents) setStudents(JSON.parse(localStudents));
+        if (localGrades) setGrades(JSON.parse(localGrades));
+      }, [isLoggedIn]);
+
+      useEffect(() => { if (semesters.length > 0) localStorage.setItem('charlie_semesters', JSON.stringify(semesters)); }, [semesters]);
+      useEffect(() => { if (isLoggedIn) localStorage.setItem('charlie_courses', JSON.stringify(courses)); }, [courses]);
+      useEffect(() => { if (isLoggedIn) localStorage.setItem('charlie_students', JSON.stringify(students)); }, [students]);
+      useEffect(() => { if (isLoggedIn) localStorage.setItem('charlie_grades', JSON.stringify(grades)); }, [grades]);
+
+      useEffect(() => {
+        const filteredCourses = courses.filter(c => c.semesterId === selectedSemesterId);
+        setSelectedCourseId(filteredCourses.length > 0 ? filteredCourses[0].id : '');
+      }, [selectedSemesterId, courses]);
+
+      useEffect(() => {
+        const filteredCourses = courses.filter(c => c.semesterId === manageSemesterId);
+        setManageCourseId(filteredCourses.length > 0 ? filteredCourses[0].id : '');
+      }, [manageSemesterId, courses]);
+
+      useEffect(() => {
+        if (!inputSeatNumber) { setMatchedStudent(null); return; }
+        const match = students.find(s => 
+          s.semesterId === selectedSemesterId && s.courseId === selectedCourseId && s.number.toString().trim() === inputSeatNumber.toString().trim()
+        );
+        setMatchedStudent(match || null);
+      }, [inputSeatNumber, selectedSemesterId, selectedCourseId, students]);
+
+      const triggerFeedback = (type, message) => {
+        setInputFeedback({ type, message });
+        setTimeout(() => setInputFeedback(null), 4000);
+      };
+
+      const handleAlertClose = () => setCustomAlert({ isOpen: false, title: '', message: '', type: 'info', onConfirm: null });
+      const triggerConfirm = (title, message, onConfirm) => setCustomAlert({ isOpen: true, title, message, type: 'confirm', onConfirm });
+
+      const handleSaveSemester = () => {
+        if (!newSemesterName.trim()) return;
+        if (editingSemester) {
+          setSemesters(semesters.map(s => s.id === editingSemester.id ? { ...s, name: newSemesterName } : s));
+          triggerFeedback('success', `學期「${newSemesterName}」修改成功！`);
+        } else {
+          const newId = `sem-${Date.now()}`;
+          setSemesters([...semesters, { id: newId, name: newSemesterName }]);
+          setSelectedSemesterId(newId); setManageSemesterId(newId);
+          triggerFeedback('success', `學期「${newSemesterName}」建立成功！`);
+        }
+        closeSemesterModal();
+      };
+
+      const openSemesterModal = (sem = null) => {
+        if (sem) { setEditingSemester(sem); setNewSemesterName(sem.name); } else { setEditingSemester(null); setNewSemesterName(''); }
+        setIsSemesterModalOpen(true);
+      };
+      const closeSemesterModal = () => { setIsSemesterModalOpen(false); setEditingSemester(null); setNewSemesterName(''); };
+
+      const handleDeleteSemesterClick = () => {
+        if (!manageSemesterId) return;
+        const sem = semesters.find(s => s.id === manageSemesterId);
+        if (!sem) return;
+        triggerConfirm('確定要刪除學期嗎？', `將會刪除「${sem.name}」內所有資料！這項動作無法復原。`, () => {
+          setSemesters(semesters.filter(s => s.id !== manageSemesterId));
+          setCourses(courses.filter(c => c.semesterId !== manageSemesterId));
+          setStudents(students.filter(s => s.semesterId !== manageSemesterId));
+          setGrades(grades.filter(g => g.semesterId !== manageSemesterId));
+          triggerFeedback('success', '學期已刪除！');
+        });
+      };
+
+      const handleSaveCourse = () => {
+        if (!newCourseName.trim() || !newCourseSemesterId) return;
+        if (editingCourse) {
+          setCourses(courses.map(c => c.id === editingCourse.id ? { ...c, name: newCourseName, semesterId: newCourseSemesterId } : c));
+          triggerFeedback('success', `課程「${newCourseName}」修改成功！`);
+        } else {
+          const newId = `crs-${Date.now()}`;
+          setCourses([...courses, { id: newId, semesterId: newCourseSemesterId, name: newCourseName }]);
+          setSelectedCourseId(newId); setManageCourseId(newId);
+          triggerFeedback('success', `課程「${newCourseName}」建立成功！`);
+        }
+        closeCourseModal();
+      };
+
+      const openCourseModal = (course = null) => {
+        if (course) { setEditingCourse(course); setNewCourseName(course.name); setNewCourseSemesterId(course.semesterId); } 
+        else { setEditingCourse(null); setNewCourseName(''); setNewCourseSemesterId(manageSemesterId || (semesters[0]?.id || '')); }
+        setIsCourseModalOpen(true);
+      };
+      const closeCourseModal = () => { setIsCourseModalOpen(false); setEditingCourse(null); setNewCourseName(''); };
+
+      const handleDeleteCourseClick = () => {
+        if (!manageCourseId) return;
+        const course = courses.find(c => c.id === manageCourseId);
+        triggerConfirm('確定要刪除課程嗎？', `將刪除「${course.name}」的學生與成績！`, () => {
+          setCourses(courses.filter(c => c.id !== manageCourseId));
+          setStudents(students.filter(s => s.courseId !== manageCourseId));
+          setGrades(grades.filter(g => g.courseId !== manageCourseId));
+          triggerFeedback('success', '課程已刪除！');
+        });
+      };
+
+      const handleSaveStudent = () => {
+        if (!studentForm.class.trim() || !studentForm.number.toString().trim() || !studentForm.name.trim()) return;
+        
+        const isNumberDuplicate = students.some(s => 
+          s.semesterId === selectedSemesterId && 
+          s.courseId === selectedCourseId && 
+          s.number.toString().trim() === studentForm.number.toString().trim() &&
+          (!editingStudent || s.id !== editingStudent.id)
+        );
+
+        if (isNumberDuplicate) {
+          triggerConfirm('座號重複', `此課程內已存在座號為 ${studentForm.number} 號的同學，請更換座號。`, null);
+          return;
+        }
+
+        if (editingStudent) {
+          setStudents(students.map(s => s.id === editingStudent.id ? { ...s, ...studentForm } : s));
+          triggerFeedback('success', '學生資料已修改！');
+        } else {
+          setStudents([...students, { id: `std-${Date.now()}`, semesterId: selectedSemesterId, courseId: selectedCourseId, ...studentForm }]);
+          triggerFeedback('success', '成功新增學生！');
+        }
+        setStudentForm(prev => ({ ...prev, number: prev.number ? (parseInt(prev.number) + 1).toString() : '', name: '' }));
+        if (editingStudent) closeStudentModal();
+      };
+
+      const openStudentModal = (student = null) => {
+        if (student) { setEditingStudent(student); setStudentForm({ class: student.class, number: student.number, group: student.group, name: student.name, role: student.role }); } 
+        else {
+          const currentCourseStudents = students.filter(s => s.semesterId === selectedSemesterId && s.courseId === selectedCourseId);
+          const nextNumber = currentCourseStudents.length > 0 ? (Math.max(...currentCourseStudents.map(s => parseInt(s.number) || 0)) + 1).toString() : '1';
+          setStudentForm({ class: currentCourseStudents[0]?.class || '', number: nextNumber, group: currentCourseStudents[0]?.group || '', name: '', role: '宰相' });
+        }
+        setIsStudentModalOpen(true);
+      };
+      const closeStudentModal = () => { setIsStudentModalOpen(false); setEditingStudent(null); };
+
+      const handleDeleteStudent = (id, name) => {
+        triggerConfirm(
+          '確定要刪除學生嗎？',
+          `確定要刪除選修學生「${name}」？這將會一併刪除他的歷次回答成績，此操作無法復原！`,
+          () => {
+            setStudents(students.filter(s => s.id !== id));
+            setGrades(grades.filter(g => g.studentId !== id));
+            triggerFeedback('success', `學生「${name}」已成功刪除。`);
+          }
+        );
+      };
+
+      const handleAddGradeSubmit = (e) => {
+        e.preventDefault();
+        if (!matchedStudent || inputScore === '') return;
+        const newGradeEntry = { id: `grd-${Date.now()}`, semesterId: selectedSemesterId, courseId: selectedCourseId, studentId: matchedStudent.id, score: parseFloat(inputScore), date: inputDate, note: inputNote };
+        setGrades([newGradeEntry, ...grades]);
+        setGradeInputHistory([{ id: newGradeEntry.id, studentName: matchedStudent.name, seatNumber: matchedStudent.number, score: parseFloat(inputScore), note: inputNote, date: inputDate }, ...gradeInputHistory]);
+        setInputSeatNumber(''); setInputScore(''); triggerFeedback('success', '成績登記成功！');
+      };
+
+      const handleDeleteHistoryGrade = (gradeId, studentName) => {
+        triggerConfirm(
+          '確定要撤銷此筆成績嗎？',
+          `即將刪除「${studentName}」的這筆成績紀錄。`,
+          () => {
+            setGrades(grades.filter(g => g.id !== gradeId));
+            setGradeInputHistory(gradeInputHistory.filter(h => h.id !== gradeId));
+            triggerFeedback('success', '已撤銷該筆成績！');
+          }
+        );
+      };
+
+      const handleResetCurrentGrades = () => {
+        const activeCrs = courses.find(c => c.id === selectedCourseId);
+        triggerConfirm(
+          '⚠️ 確定要重置所有成績嗎？',
+          `這項動作將會清空「${activeCrs?.name || ''}」所有回答成績紀錄！選修學生名單不會消失。確定要清空嗎？`,
+          () => {
+            setGrades(grades.filter(g => !(g.semesterId === selectedSemesterId && g.courseId === selectedCourseId)));
+            setGradeInputHistory([]);
+            triggerFeedback('success', '本班回答成績已全數重置！');
+          }
+        );
+      };
+
+      // 報表個別更新成績邏輯
+      const handleUpdateDetailGrade = () => {
+        if (!scoreDetail || editDetailScore === '') return;
+        const parsedScore = parseFloat(editDetailScore);
+        if (isNaN(parsedScore)) return;
+
+        // 檢查防重複 (同一學生在同日期同類別不可有兩筆不同的紀錄)
+        const hasDuplicate = grades.some(g => 
+          g.studentId === scoreDetail.studentId &&
+          g.date === editDetailDate &&
+          g.note === editDetailNote &&
+          g.id !== scoreDetail.gradeId
+        );
+
+        if (hasDuplicate) {
+          triggerConfirm(
+            '無法更新',
+            `該學生在 ${editDetailDate} 已經有一筆「${editDetailNote}」的紀錄了！請修改該筆或選擇不同的日期/活動項目。`,
+            null
+          );
+          return;
+        }
+
+        // 開始更新
+        setGrades(grades.map(g => g.id === scoreDetail.gradeId ? {
+          ...g,
+          score: parsedScore,
+          date: editDetailDate,
+          note: editDetailNote
+        } : g));
+
+        // 同步更新當次歷史紀錄（若有在歷史記錄中）
+        setGradeInputHistory(gradeInputHistory.map(h => h.id === scoreDetail.gradeId ? {
+          ...h,
+          score: parsedScore,
+          date: editDetailDate,
+          note: editDetailNote
+        } : h));
+
+        triggerFeedback('success', '該筆成績已成功儲存變更！');
+        setScoreDetail(null);
+        setIsEditingDetail(false);
+      };
+
+      // 報表個別刪除成績邏輯
+      const handleDeleteDetailGrade = () => {
+        if (!scoreDetail) return;
+        triggerConfirm(
+          '確定要刪除這筆成績嗎？',
+          `您即將永久刪除「${scoreDetail.studentName}」於 ${scoreDetail.date} 登錄的 ${scoreDetail.score}分 (${scoreDetail.note}) 成績。此操作將無法復原！`,
+          () => {
+            setGrades(grades.filter(g => g.id !== scoreDetail.gradeId));
+            setGradeInputHistory(gradeInputHistory.filter(h => h.id !== scoreDetail.gradeId));
+            triggerFeedback('success', '該筆成績已刪除！');
+            setScoreDetail(null);
+          }
+        );
+      };
+
+      const currentStudents = students.filter(s => s.semesterId === selectedSemesterId && s.courseId === selectedCourseId).sort((a, b) => (parseInt(a.number) || 0) - (parseInt(b.number) || 0));
+      const currentGrades = grades.filter(g => g.semesterId === selectedSemesterId && g.courseId === selectedCourseId);
+      const uniqueGradeSessions = Array.from(new Set(currentGrades.map(g => `${g.date}#${g.note || '回答'}`))).sort();
+      const studentReports = currentStudents.map(student => {
+        const studentGrades = currentGrades.filter(g => g.studentId === student.id);
+        const originalTotal = studentGrades.reduce((sum, g) => sum + g.score, 0);
+        const weight = ROLE_WEIGHTS[student.role] || 1;
+        const sessionScores = {};
+        uniqueGradeSessions.forEach(session => {
+          const [date, note] = session.split('#');
+          const gradeObj = studentGrades.find(g => g.date === date && (g.note || '回答') === note);
+          sessionScores[session] = gradeObj ? gradeObj.score : '-';
+        });
+        return { ...student, sessionScores, originalTotal, weight, weightedTotal: originalTotal * weight, count: studentGrades.length };
+      });
+
+      const handleExportToExcel = () => {
+        if (studentReports.length === 0) return;
+        const filename = `成績表單.csv`;
+        let csvContent = '\uFEFF';
+        csvContent += `學期,${semesters.find(s => s.id === selectedSemesterId)?.name || ''}\n`;
+        csvContent += `課程,${courses.find(c => c.id === selectedCourseId)?.name || ''}\n\n`;
+
+        let headerRow = ['班級', '座號', '組別', '姓名', '角色', '加權倍數'];
+        uniqueGradeSessions.forEach((session, idx) => {
+          const [date, note] = session.split('#');
+          headerRow.push(`第${idx+1}次 (${date}-${note})`);
+        });
+        headerRow.push('回答次數', '原始總分', '加權總分');
+        csvContent += headerRow.map(h => `"${h}"`).join(',') + '\n';
+
+        studentReports.forEach(r => {
+          let rowData = [r.class, r.number, r.group ? `第${r.group}組` : '無', r.name, r.role, `${r.weight}x`];
+          uniqueGradeSessions.forEach(session => rowData.push(r.sessionScores[session]));
+          rowData.push(r.count, r.originalTotal, r.weightedTotal);
+          csvContent += rowData.map(val => `"${val}"`).join(',') + '\n';
+        });
+
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', filename);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      };
+
+      // --- 如果還沒登入，顯示教師登入大門門面 ---
+      if (!isLoggedIn) {
+        return (
+          <div className="flex items-center justify-center min-h-screen bg-slate-900 px-4">
+            <div className="bg-white p-8 rounded-3xl shadow-2xl max-w-sm w-full space-y-6">
+              <div className="text-center space-y-2">
+                <div className="bg-indigo-600 p-3 rounded-2xl w-fit mx-auto text-white shadow-lg flex items-center justify-center">
+                  <Icons.Lock />
+                </div>
+                <h2 className="text-2xl font-black text-slate-800 tracking-wide">教師權限驗證</h2>
+                <p className="text-xs text-slate-400">請輸入查理教學系統教師帳號與密碼</p>
+              </div>
+
+              <form onSubmit={handleLoginSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">教師帳號</label>
+                  <input 
+                    type="text" 
+                    placeholder="請輸入帳號" 
+                    value={loginUsername} 
+                    onChange={e => setLoginUsername(e.target.value)}
+                    className="w-full border border-slate-200 bg-slate-50 p-3 rounded-xl text-sm focus:outline-none focus:border-indigo-500 font-semibold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">認證密碼</label>
+                  <input 
+                    type="password" 
+                    placeholder="請輸入密碼" 
+                    value={loginPassword} 
+                    onChange={e => setLoginPassword(e.target.value)}
+                    className="w-full border border-slate-200 bg-slate-50 p-3 rounded-xl text-sm focus:outline-none focus:border-indigo-500"
+                    required
+                  />
+                </div>
+
+                {loginError && <p className="text-xs font-bold text-rose-600 text-center">{loginError}</p>}
+
+                <button 
+                  type="submit" 
+                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl text-sm shadow-md transition-all"
+                >
+                  安全登入系統
+                </button>
+              </form>
+              <p className="text-[10px] text-center text-slate-400">預設帳號: charlie / 密碼: 123456</p>
+            </div>
+          </div>
+        );
+      }
+
+      // --- 登入成功後展示的系統畫面 ---
+      return (
+        <div className="flex flex-col min-h-screen">
+          <header className="bg-gradient-to-r from-slate-800 to-indigo-950 text-white shadow-md">
+            <div className="max-w-7xl mx-auto px-4 py-5 flex flex-col sm:flex-row justify-between items-center gap-4">
+              <div className="flex items-center gap-3">
+                <div className="bg-indigo-600 p-2.5 rounded-xl shadow-inner flex items-center justify-center">
+                  <Icons.Logo />
+                </div>
+                <div>
+                  <h1 className="text-2xl font-bold tracking-wide">查理課堂成績輸入系統</h1>
+                  <p className="text-xs text-indigo-200 mt-0.5">授權教師：{TEACHER_ACCOUNT.username}</p>
+                </div>
+              </div>
+              
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
+                <div className="flex items-center gap-2 bg-white/10 p-2 rounded-xl border border-white/10 text-sm">
+                  <select value={selectedSemesterId} onChange={(e) => setSelectedSemesterId(e.target.value)} className="bg-transparent text-white focus:outline-none cursor-pointer pr-2 border-none">
+                    {semesters.map(s => <option key={s.id} value={s.id} className="text-slate-800">{s.name}</option>)}
+                  </select>
+                  <div className="h-4 w-px bg-white/20"></div>
+                  <select value={selectedCourseId} onChange={(e) => setSelectedCourseId(e.target.value)} className="bg-transparent text-white focus:outline-none cursor-pointer pr-2 border-none" disabled={!selectedSemesterId}>
+                    {courses.filter(c => c.semesterId === selectedSemesterId).map(c => <option key={c.id} value={c.id} className="text-slate-800">{c.name}</option>)}
+                  </select>
+                </div>
+                <button onClick={handleLogout} className="bg-rose-600 hover:bg-rose-700 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1 shadow-md transition-all">
+                  <Icons.Logout /> 安全登出
+                </button>
+              </div>
+            </div>
+            
+            <div className="max-w-7xl mx-auto px-4 border-t border-white/10">
+              <nav className="flex space-x-1 sm:space-x-4 py-2">
+                <button onClick={() => setActiveTab('management')} className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${activeTab === 'management' ? 'bg-white text-slate-900 shadow-md' : 'text-indigo-100 hover:bg-white/10'}`}>課程與學生管理</button>
+                <button onClick={() => setActiveTab('input')} className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${activeTab === 'input' ? 'bg-white text-slate-900 shadow-md' : 'text-indigo-100 hover:bg-white/10'}`}>快速成績輸入</button>
+                <button onClick={() => setActiveTab('report')} className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${activeTab === 'report' ? 'bg-white text-slate-900 shadow-md' : 'text-indigo-100 hover:bg-white/10'}`}>成績報表與匯出</button>
+              </nav>
+            </div>
+          </header>
+
+          <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-8">
+            
+            {/* ========================================== */}
+            {/* 介面一：課程與學生管理 */}
+            {/* ========================================== */}
+            {activeTab === 'management' && (
+              <div className="space-y-6">
+                
+                {/* 學期與課程選單管理區 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {/* 學期管理 */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between">
+                    <div>
+                      <div className="flex justify-between items-center mb-4">
+                        <h3 className="font-bold text-slate-900">學期選單管理</h3>
+                        <button onClick={() => openSemesterModal()} className="text-xs font-bold bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-100 transition-colors">建立新學期</button>
+                      </div>
+                      <select value={manageSemesterId} onChange={(e) => setManageSemesterId(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        {semesters.length === 0 ? <option value="">-- 目前無學期 --</option> : semesters.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="flex gap-2 mt-4">
+                      <button onClick={() => openSemesterModal(semesters.find(s => s.id === manageSemesterId))} disabled={!manageSemesterId} className="flex-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 p-2 rounded-xl text-xs font-bold text-slate-700 transition-colors">編輯名稱</button>
+                      <button onClick={handleDeleteSemesterClick} disabled={!manageSemesterId} className="flex-1 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 p-2 rounded-xl text-xs font-bold text-rose-600 transition-colors">刪除學期</button>
+                    </div>
+                  </div>
+
+                  {/* 課程管理 */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between">
+                    <div>
+                      <div className="flex justify-between items-center mb-4">
+                        <h3 className="font-bold text-slate-900">課程選單管理</h3>
+                        <button onClick={() => openCourseModal()} disabled={semesters.length === 0} className="text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 disabled:opacity-50 px-3 py-1.5 rounded-lg transition-colors">建立新課程</button>
+                      </div>
+                      <select value={manageCourseId} onChange={(e) => setManageCourseId(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500" disabled={!manageSemesterId}>
+                        {courses.filter(c => c.semesterId === manageSemesterId).length === 0 ? <option value="">-- 此學期目前無課程 --</option> : courses.filter(c => c.semesterId === manageSemesterId).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="flex gap-2 mt-4">
+                      <button onClick={() => openCourseModal(courses.find(c => c.id === manageCourseId))} disabled={!manageCourseId} className="flex-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 p-2 rounded-xl text-xs font-bold text-slate-700 transition-colors">編輯名稱</button>
+                      <button onClick={handleDeleteCourseClick} disabled={!manageCourseId} className="flex-1 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 p-2 rounded-xl text-xs font-bold text-rose-600 transition-colors">刪除課程</button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 學生名單列表 */}
+                <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+                    <div>
+                      <h2 className="font-bold text-lg text-slate-900">課程選修學生清單</h2>
+                      <p className="text-xs text-slate-400 mt-1">當前：{semesters.find(s => s.id === selectedSemesterId)?.name || '未選學期'} / {courses.find(c => c.id === selectedCourseId)?.name || '未選課程'}</p>
+                    </div>
+                    <button onClick={() => openStudentModal()} disabled={!selectedSemesterId || !selectedCourseId} className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-xl text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed">將學生加入此課程</button>
+                  </div>
+                  
+                  {!selectedSemesterId || !selectedCourseId ? (
+                    <div className="text-center py-12 text-slate-400 text-sm">請先在上方建立並選擇「學期」與「課程」！</div>
+                  ) : currentStudents.length === 0 ? (
+                    <div className="text-center py-12 text-slate-400 text-sm">本課程目前尚未加入任何學生。</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                        <thead className="bg-slate-50 text-slate-500 font-bold">
+                          <tr>
+                            <th className="px-6 py-3.5">班級</th>
+                            <th className="px-6 py-3.5">座號</th>
+                            <th className="px-6 py-3.5">組別</th>
+                            <th className="px-6 py-3.5">姓名</th>
+                            <th className="px-6 py-3.5">角色</th>
+                            <th className="px-6 py-3.5 text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-slate-100 text-slate-700">
+                          {currentStudents.map(student => (
+                            <tr key={student.id} className="hover:bg-slate-50/50 transition-colors">
+                              <td className="px-6 py-4 font-semibold">{student.class}</td>
+                              <td className="px-6 py-4">{student.number} 號</td>
+                              <td className="px-6 py-4">{student.group ? `第 ${student.group} 組` : '未設定'}</td>
+                              <td className="px-6 py-4 font-bold text-slate-950">{student.name}</td>
+                              <td className="px-6 py-4">
+                                <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${ROLE_BADGES[student.role]}`}>
+                                  {student.role} (x{ROLE_WEIGHTS[student.role]})
+                                </span>
+                              </td>
+                              <td className="px-6 py-4 text-right space-x-1.5">
+                                <button onClick={() => openStudentModal(student)} className="text-indigo-600 hover:text-indigo-900 font-bold text-xs bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 rounded-lg transition-colors">編輯</button>
+                                <button onClick={() => handleDeleteStudent(student.id, student.name)} className="text-rose-600 hover:text-rose-900 font-bold text-xs bg-rose-50 hover:bg-rose-100 px-2.5 py-1.5 rounded-lg transition-colors">刪除</button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ========================================== */}
+            {/* 介面二：快速成績輸入 */}
+            {/* ========================================== */}
+            {activeTab === 'input' && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  {/* 輸入表單 */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 lg:col-span-7">
+                    <form onSubmit={handleAddGradeSubmit} className="space-y-5">
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-600 mb-1.5">登錄日期</label>
+                          <input type="date" value={inputDate} onChange={e => setInputDate(e.target.value)} className="w-full bg-slate-50 border p-2.5 rounded-xl text-sm" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-600 mb-1.5">輸入座號 (觸發自動帶出)</label>
+                          <input type="number" placeholder="例如: 3" value={inputSeatNumber} onChange={e => setInputSeatNumber(e.target.value)} className="w-full bg-slate-50 border p-2.5 rounded-xl text-sm font-bold focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                        </div>
+                      </div>
+
+                      {/* 聯動帶出的背景資訊區 */}
+                      <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 min-h-[90px] flex items-center justify-center">
+                        {inputSeatNumber === '' ? (
+                          <span className="text-slate-400 text-xs">請輸入座號以調出學生的背景資料</span>
+                        ) : !matchedStudent ? (
+                          <span className="text-rose-500 font-bold text-xs">⚠️ 找不到座號為 {inputSeatNumber} 號的選修同學！</span>
+                        ) : (
+                          <div className="w-full grid grid-cols-2 gap-4 text-xs text-slate-600">
+                            <div><strong>班級組別：</strong>{matchedStudent.class} · {matchedStudent.group ? `第 ${matchedStudent.group} 組` : '未設定'}</div>
+                            <div><strong>姓名座號：</strong>{matchedStudent.name} ({matchedStudent.number}號)</div>
+                            <div><strong>分配角色：</strong><span className={`px-2 py-0.5 rounded text-[10px] font-bold ${ROLE_BADGES[matchedStudent.role]}`}>{matchedStudent.role}</span></div>
+                            <div><strong>成績權重：</strong><span className="text-indigo-600 font-extrabold">{ROLE_WEIGHTS[matchedStudent.role]} 倍</span></div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-600 mb-1.5">當次活動項目</label>
+                          <select value={inputNote} onChange={e => setInputNote(e.target.value)} className="w-full bg-slate-50 border p-2.5 rounded-xl text-sm font-bold text-slate-700">
+                            <option value="回答">🙋 回答 (翡翠綠標)</option>
+                            <option value="討論">💬 討論 (經典藍標)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-600 mb-1.5">當次原始分數</label>
+                          <input type="number" step="any" placeholder="分數，例如: 10" value={inputScore} onChange={e => setInputScore(e.target.value)} className="w-full bg-slate-50 border p-2.5 rounded-xl text-sm font-bold" required />
+                        </div>
+                      </div>
+
+                      <button type="submit" disabled={!matchedStudent} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl text-sm disabled:opacity-40 transition-colors">送出並儲存此筆成績</button>
+                    </form>
+                  </div>
+
+                  {/* 規則說明 */}
+                  <div className="bg-gradient-to-br from-indigo-950 to-slate-900 text-white p-6 rounded-2xl lg:col-span-5 flex flex-col justify-between shadow-sm">
+                    <div>
+                      <h3 className="font-bold border-b border-white/20 pb-2 text-indigo-300 mb-4 flex items-center gap-1.5">
+                        查理分組加權規則
+                      </h3>
+                      <p className="text-[11px] text-indigo-200 mb-4 leading-relaxed">查理教學法採用「角色化分組加權制」，學生課堂表現與當次回答分數，會根據期初分配角色乘上對應的加權倍率。</p>
+                      <ul className="text-xs space-y-2.5">
+                        <li className="flex justify-between items-center bg-white/5 p-2 rounded-lg border border-white/5"><span>👑 國王 (最高決策)</span><span className="font-bold text-amber-300">x4 倍加權</span></li>
+                        <li className="flex justify-between items-center bg-white/5 p-2 rounded-lg border border-white/5"><span>📖 軍師 (戰術統籌)</span><span className="font-bold text-indigo-300">x3 倍加權</span></li>
+                        <li className="flex justify-between items-center bg-white/5 p-2 rounded-lg border border-white/5"><span>⚔️ 將軍 (行動指揮)</span><span className="font-bold text-rose-300">x2 倍加權</span></li>
+                        <li className="flex justify-between items-center bg-white/5 p-2 rounded-lg border border-white/5"><span>💼 宰相 (內政協調)</span><span className="font-bold text-teal-300">x1 倍加權</span></li>
+                      </ul>
+                    </div>
+                    <div className="text-[10px] text-indigo-300/80 pt-4 border-t border-white/10 mt-4">公式：(各次原始分數加總) x 角色加權 = 加權總分數</div>
+                  </div>
+                </div>
+
+                {/* 輸入歷史 */}
+                <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                  <h3 className="font-bold text-slate-900 mb-4">當次輸入歷史紀錄</h3>
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-slate-100 text-xs text-left">
+                      <thead className="bg-slate-50 text-slate-500 font-bold">
+                        <tr>
+                          <th className="p-3">姓名</th>
+                          <th className="p-3">活動類別</th>
+                          <th className="p-3">登記原始分數</th>
+                          <th className="p-3 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-slate-600">
+                        {gradeInputHistory.map(h => (
+                          <tr key={h.id}>
+                            <td className="p-3 font-bold text-slate-800">{h.studentName} ({h.seatNumber}號)</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ACTIVITY_STYLES[h.note]}`}>{h.note}</span>
+                            </td>
+                            <td className="p-3 font-extrabold text-indigo-600">{h.score} 分</td>
+                            <td className="p-3 text-right">
+                              <button onClick={() => handleDeleteHistoryGrade(h.id, h.studentName)} className="text-rose-600 hover:text-rose-900 font-bold">撤銷</button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ========================================== */}
+            {/* 介面三：成績報表與匯出 */}
+            {/* ========================================== */}
+            {activeTab === 'report' && (
+              <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-6">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b pb-4">
+                  <div>
+                    <h2 className="font-bold text-lg text-slate-900">成績統計與加權報表</h2>
+                    <p className="text-xs text-slate-400 mt-1">選定：{semesters.find(s => s.id === selectedSemesterId)?.name || '學期'} / {courses.find(c => c.id === selectedCourseId)?.name || '課程'}</p>
+                  </div>
+                  <div className="flex gap-2.5 w-full sm:w-auto">
+                    <button onClick={handleResetCurrentGrades} disabled={studentReports.length === 0} className="bg-rose-50 border border-rose-200 text-rose-600 font-bold px-4 py-2.5 rounded-xl text-xs transition-colors hover:bg-rose-100 flex-1 sm:flex-initial">重置本班成績</button>
+                    <button onClick={handleExportToExcel} disabled={studentReports.length === 0} className="bg-emerald-600 text-white font-bold px-4 py-2.5 rounded-xl text-xs transition-colors hover:bg-emerald-700 flex-1 sm:flex-initial">匯出 Excel (CSV)</button>
+                  </div>
+                </div>
+
+                {!selectedSemesterId || !selectedCourseId ? (
+                  <div className="text-center py-12 text-slate-400">請選定上方學期與課程以載入報表。</div>
+                ) : studentReports.length === 0 ? (
+                  <div className="text-center py-12 text-slate-400">本課程中尚無學生，請先至「管理介面」加入選修名單！</div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border">
+                    <table className="min-w-full divide-y divide-slate-200 text-xs text-left">
+                      <thead className="bg-slate-50 text-slate-500 font-bold">
+                        <tr>
+                          <th className="p-3">座號</th>
+                          <th className="p-3">姓名</th>
+                          <th className="p-3">角色</th>
+                          {uniqueGradeSessions.map((session, idx) => {
+                            const [date, note] = session.split('#');
+                            return (
+                              <th key={session} className="p-3 text-center border-l bg-slate-100/30 min-w-[90px]">
+                                <div>第 {idx + 1} 次</div>
+                                <div className="text-[10px] text-slate-400">{date}</div>
+                                <span className={`inline-block px-1.5 py-0.2 rounded text-[8px] font-bold mt-0.5 ${ACTIVITY_STYLES[note]}`}>{note}</span>
+                              </th>
+                            );
+                          })}
+                          <th className="p-3 text-center border-l bg-slate-50">回答次數</th>
+                          <th className="p-3 text-center bg-indigo-50/50">原始總分</th>
+                          <th className="p-3 text-center bg-indigo-600 text-white">加權總成績</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 text-slate-700">
+                        {studentReports.map(report => (
+                          <tr key={report.id} className="hover:bg-slate-50 transition-colors">
+                            <td className="p-3 font-semibold">{report.number}號</td>
+                            <td className="p-3 font-bold text-slate-900">{report.name}</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${ROLE_BADGES[report.role]}`}>{report.role}</span>
+                            </td>
+                            {uniqueGradeSessions.map(session => {
+                              const score = report.sessionScores[session];
+                              const [date, note] = session.split('#');
+                              return (
+                                <td 
+                                  key={session} 
+                                  onClick={() => {
+                                    if (score !== '-') {
+                                      // 尋找此儲存格對應的真正成績物件
+                                      const gradeObj = currentGrades.find(g => 
+                                        g.studentId === report.id && 
+                                        g.date === date && 
+                                        (g.note || '回答') === note
+                                      );
+                                      if (gradeObj) {
+                                        setScoreDetail({
+                                          gradeId: gradeObj.id,
+                                          studentId: report.id,
+                                          studentName: report.name,
+                                          role: report.role,
+                                          weight: report.weight,
+                                          score: score,
+                                          date: date,
+                                          note: note
+                                        });
+                                        // 同步初始化編輯用的狀態值
+                                        setIsEditingDetail(false);
+                                        setEditDetailScore(score.toString());
+                                        setEditDetailNote(note);
+                                        setEditDetailDate(date);
+                                      }
+                                    }
+                                  }}
+                                  className={`p-3 text-center border-l ${score !== '-' ? 'cursor-pointer hover:bg-indigo-50 font-bold text-slate-900' : 'text-slate-300'}`}
+                                >
+                                  {score !== '-' ? (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      {score} <Icons.Info />
+                                    </span>
+                                  ) : '-'}
+                                </td>
+                              );
+                            })}
+                            <td className="p-3 text-center border-l bg-slate-50 font-semibold">{report.count} 次</td>
+                            <td className="p-3 text-center bg-indigo-50/20 font-bold text-indigo-700">{report.originalTotal}</td>
+                            <td className="p-3 text-center bg-indigo-100 font-extrabold text-indigo-900 text-sm">{report.weightedTotal}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="text-[10px] text-slate-400">* 提示：在表格中點選任何回答分數數值，即可看見詳細資訊，並可進行單筆編輯或刪除！</p>
+              </div>
+            )}
+          </main>
+
+          {/* ========================================== */}
+          {/* 全域彈出式視窗 (Modals) */}
+          {/* ========================================== */}
+          
+          {/* 1. 安全確認對話框 */}
+          {customAlert.isOpen && (
+            <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+              <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl">
+                <h3 className="font-bold text-slate-900">{customAlert.title}</h3>
+                <p className="text-sm text-slate-600 leading-relaxed">{customAlert.message}</p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button onClick={handleAlertClose} className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
+                  {customAlert.type === 'confirm' && (
+                    <button onClick={() => { customAlert.onConfirm(); handleAlertClose(); }} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold shadow-xs hover:bg-indigo-700">確認執行</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. 成績日期與備註細節詳情 (整合了編輯與刪除功能) */}
+          {scoreDetail && (
+            <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+              <div className="bg-white rounded-2xl p-6 max-w-sm w-full space-y-4 shadow-xl animate-in fade-in zoom-in-95 duration-150">
+                <div className="flex justify-between items-center border-b pb-2">
+                  <h3 className="font-bold text-slate-900">
+                    {isEditingDetail ? '✏️ 編輯成績紀錄' : '🔍 課堂回答明細'}
+                  </h3>
+                  <button 
+                    onClick={() => { setScoreDetail(null); setIsEditingDetail(false); }} 
+                    className="text-slate-400 hover:text-slate-600 text-lg font-bold"
+                  >
+                    &times;
+                  </button>
+                </div>
+                
+                {/* 模式切換：普通檢視模式 */}
+                {!isEditingDetail ? (
+                  <div className="space-y-4">
+                    <div className="text-xs space-y-2 text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                      <div className="flex justify-between"><span>學生姓名：</span><strong className="text-slate-900">{scoreDetail.studentName}</strong></div>
+                      <div className="flex justify-between"><span>期初角色：</span><strong>{scoreDetail.role} (加權 {scoreDetail.weight}倍)</strong></div>
+                      <div className="flex justify-between"><span>活動類別：</span><span className={`px-2 py-0.2 rounded font-bold ${ACTIVITY_STYLES[scoreDetail.note]}`}>{scoreDetail.note}</span></div>
+                      <div className="flex justify-between"><span>原始分數：</span><strong className="text-indigo-600">{scoreDetail.score} 分</strong></div>
+                      <div className="flex justify-between border-t pt-2 mt-2"><span>加權分數：</span><strong className="text-indigo-900 text-sm">{scoreDetail.score * scoreDetail.weight} 分</strong></div>
+                      <div className="flex justify-between"><span>📅 登錄日期：</span><strong>{scoreDetail.date}</strong></div>
+                    </div>
+                    
+                    {/* 操作按鈕群 */}
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button 
+                        onClick={() => setIsEditingDetail(true)} 
+                        className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold py-2 rounded-xl text-xs transition-colors flex items-center justify-center gap-1 border border-indigo-200"
+                      >
+                        修改這筆成績
+                      </button>
+                      <button 
+                        onClick={handleDeleteDetailGrade} 
+                        className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold py-2 rounded-xl text-xs transition-colors flex items-center justify-center gap-1 border border-rose-200"
+                      >
+                        刪除這筆成績
+                      </button>
+                    </div>
+
+                    <button onClick={() => setScoreDetail(null)} className="w-full bg-slate-100 py-2.5 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-200 transition-colors">
+                      關閉明細
+                    </button>
+                  </div>
+                ) : (
+                  /* 模式切換：編輯表單模式 */
+                  <div className="space-y-4">
+                    <div className="text-xs text-slate-500 mb-2">
+                      正在編輯 <strong>{scoreDetail.studentName}</strong> 的成績紀錄 (權重 x{scoreDetail.weight})
+                    </div>
+                    
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">登錄日期</label>
+                        <input 
+                          type="date" 
+                          value={editDetailDate} 
+                          onChange={e => setEditDetailDate(e.target.value)} 
+                          className="w-full border border-slate-300 bg-slate-50 p-2.5 rounded-xl text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">活動項目</label>
+                        <select 
+                          value={editDetailNote} 
+                          onChange={e => setEditDetailNote(e.target.value)} 
+                          className="w-full border border-slate-300 bg-slate-50 p-2.5 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        >
+                          <option value="回答">🙋 回答 (翡翠綠標)</option>
+                          <option value="討論">💬 討論 (經典藍標)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">原始分數</label>
+                        <input 
+                          type="number" 
+                          step="any" 
+                          placeholder="請輸入新分數" 
+                          value={editDetailScore} 
+                          onChange={e => setEditDetailScore(e.target.value)} 
+                          className="w-full border border-slate-300 bg-slate-50 p-2.5 rounded-xl text-xs font-bold focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t">
+                      <button 
+                        onClick={() => setIsEditingDetail(false)} 
+                        className="bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold py-2 rounded-xl text-xs transition-colors"
+                      >
+                        返回檢視
+                      </button>
+                      <button 
+                        onClick={handleUpdateDetailGrade} 
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-xl text-xs transition-colors"
+                      >
+                        儲存修改
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 3. 學期 Modal */}
+          {isSemesterModalOpen && (
+            <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+              <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4">
+                <h3 className="font-bold text-slate-900">{editingSemester ? '編輯學期名稱' : '新增學期建檔'}</h3>
+                <input type="text" placeholder="學期年度，例如: 114學年度 第二學期" value={newSemesterName} onChange={e => setNewSemesterName(e.target.value)} className="w-full border border-slate-300 p-2.5 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                <div className="flex justify-end gap-2">
+                  <button onClick={closeSemesterModal} className="px-4 py-2 bg-slate-100 rounded-xl text-xs">取消</button>
+                  <button onClick={handleSaveSemester} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-colors">儲存學期</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. 課程 Modal */}
+          {isCourseModalOpen && (
+            <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+              <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4">
+                <h3 className="font-bold text-slate-900">{editingCourse ? '編輯課程名稱' : '新增課程建檔'}</h3>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">所屬學期</label>
+                  <select value={newCourseSemesterId} onChange={e => setNewCourseSemesterId(e.target.value)} className="w-full border p-2.5 rounded-xl text-sm font-medium">
+                    {semesters.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">課程名稱</label>
+                  <input type="text" placeholder="課程名稱，例如: 八年甲班 歷史課" value={newCourseName} onChange={e => setNewCourseName(e.target.value)} className="w-full border p-2.5 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button onClick={closeCourseModal} className="px-4 py-2 bg-slate-100 rounded-xl text-xs">取消</button>
+                  <button onClick={handleSaveCourse} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-colors">儲存課程</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 5. 學生 Modal */}
+          {isStudentModalOpen && (
+            <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+              <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4">
+                <h3 className="font-bold text-slate-900">{editingStudent ? '編輯選修學生資料' : '將新學生加入此課程'}</h3>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1">班級名稱</label>
+                    <input type="text" placeholder="例如: 八甲" value={studentForm.class} onChange={e => setStudentForm({...studentForm, class: e.target.value})} className="w-full border p-2.5 rounded-xl text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1">學生座號</label>
+                    <input type="number" placeholder="座號" value={studentForm.number} onChange={e => setStudentForm({...studentForm, number: e.target.value})} className="w-full border p-2.5 rounded-xl text-sm" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1">分組組別 (純數字)</label>
+                    <input type="number" min="1" placeholder="例如: 2" value={studentForm.group} onChange={e => setStudentForm({...studentForm, group: e.target.value})} className="w-full border p-2.5 rounded-xl text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1">學生姓名</label>
+                    <input type="text" placeholder="姓名" value={studentForm.name} onChange={e => setStudentForm({...studentForm, name: e.target.value})} className="w-full border p-2.5 rounded-xl text-sm font-bold" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1.5 text-slate-500">分配課堂加權角色</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.keys(ROLE_WEIGHTS).map(role => (
+                      <label key={role} className={`flex items-center justify-between p-2.5 rounded-xl border-2 cursor-pointer transition-all ${studentForm.role === role ? 'border-indigo-600 bg-indigo-50/70' : 'border-slate-200 hover:border-slate-300'}`}>
+                        <div className="flex items-center gap-2 text-xs">
+                          <input type="radio" checked={studentForm.role === role} onChange={() => setStudentForm({...studentForm, role})} className="text-indigo-600 focus:ring-indigo-500" />
+                          <strong>{role}</strong>
+                        </div>
+                        <span className="text-[10px] bg-white border px-1.5 py-0.5 rounded text-indigo-600">x{ROLE_WEIGHTS[role]}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t">
+                  <button onClick={closeStudentModal} className="px-4 py-2 bg-slate-100 rounded-xl text-xs">取消</button>
+                  <button onClick={handleSaveStudent} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-colors">確認存檔</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <footer className="bg-slate-100 py-4 text-center text-[10px] text-slate-400 border-t mt-auto">
+            <p>© 查理課堂成績管理系統 (教師認證安全版)</p>
+          </footer>
+        </div>
+      );
+    }
+
+    const container = document.getElementById('root');
+    const root = ReactDOM.createRoot(container);
+    root.render(<App />);
+  </script>
+</body>
+</html>
